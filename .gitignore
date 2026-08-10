@@ -1,0 +1,13 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# 生成结果
+output/
+
+# 模型权重
+*.pt
+
+# OS
+.DS_Store

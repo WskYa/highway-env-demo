@@ -1,0 +1,2 @@
+highway-env>=1.12
+ultralytics>=8.3
