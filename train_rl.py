@@ -85,6 +85,32 @@ def rule_agent(obs):
     return 4
 
 
+def safety_shield(obs, action, brake_threshold=12.0, lane_threshold=25.0):
+    """安全兜底层（三级策略，对应你说的"保守-激进"）：
+    - 前方 25m 内有慢车 → 激进：先试主动变道（左→右），成功就换
+    - 变道不通 → 保守：减速跟随
+    - 距离 < 12m → 最后防线：强制急刹（无论如何不撞）
+    学习模型只提建议，最终安全由这层规则兜底（借鉴 RSS / 最小风险机动）。
+    """
+    front = None
+    for v in obs[1:]:
+        if v[0] == 1 and 0 < v[1] < lane_threshold and v[2] < 0:
+            # 前方且相对速度 < 0（在靠近）
+            if front is None or v[1] < front[1]:
+                front = v
+    if front is None:
+        return action
+    if front[1] < brake_threshold:
+        return 4                      # 最后防线：急刹
+    left_clear = not any(v[0] == 1 and abs(v[1]) < 40 and v[2] > 1.5 for v in obs[1:])
+    right_clear = not any(v[0] == 1 and abs(v[1]) < 40 and v[2] < -1.5 for v in obs[1:])
+    if left_clear:
+        return 0                      # 激进：主动左变道
+    if right_clear:
+        return 2                      # 激进：主动右变道
+    return 4                          # 保守：都堵了，减速
+
+
 def evaluate(policy, label: str, capture=False):
     """跑 EPISODES 个回合（默认车流配置，同时测泛化），统计碰撞/均速/变道/奖励"""
     env = make_env(render_mode="rgb_array" if capture else None, default_config=True)
@@ -100,8 +126,11 @@ def evaluate(policy, label: str, capture=False):
         prev_lane = env.unwrapped.vehicle.lane_index[2]
         speeds, lane_changes, step = [], 0, 0
         while not done and step < 200:
-            if policy == "rule":
+            if label == "rule":
                 action = rule_agent(obs)
+            elif label == "ppo_shielded":
+                action, _ = policy.predict(obs, deterministic=True)
+                action = safety_shield(obs, int(action))
             else:
                 action, _ = policy.predict(obs, deterministic=True)
             obs, r, terminated, truncated, info = env.step(action)
@@ -143,8 +172,11 @@ def main():
         train(args.timesteps)
     if args.mode in ("eval", "both"):
         model = PPO.load(str(MODELS_DIR / "ppo_highway"))
-        results = [evaluate("rule", "rule")]
-        results.append(evaluate(model, "ppo"))
+        results = [
+            evaluate("rule", "rule"),
+            evaluate(model, "ppo"),
+            evaluate(model, "ppo_shielded", capture=True),
+        ]
         (OUT_DIR / "comparison.json").write_text(
             json.dumps(results, ensure_ascii=False, indent=2))
         print("对比报告 -> output/comparison.json")
